@@ -57,3 +57,4 @@ v3 has durable watchlist with multi-source storage and extended time windows.
 - [@JosephOIbrahim](https://github.com/JosephOIbrahim) - Windows Unicode fix ([#17](https://github.com/mvanhorn/last30days-skill/pull/17))
 - [@levineam](https://github.com/levineam) - Model fallback for unverified orgs ([#16](https://github.com/mvanhorn/last30days-skill/pull/16))
 - [@jonthebeef](https://github.com/jonthebeef) - Early testing and feedback
+- [@23241a6749](https://github.com/23241a6749) - Mention yt-dlp in the new-user welcome when detected, so first-run users with YouTube tooling already installed aren't left in the dark ([#480](https://github.com/mvanhorn/last30days-skill/pull/480))

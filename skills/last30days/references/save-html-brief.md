@@ -22,7 +22,9 @@ The contract: the synthesis still appears in chat as the primary output. The HTM
 #    summarize, do not reorder. The HTML must read identically to the chat
 #    response in voice and citations.
 SYNTHESIS_FILE="/tmp/last30days-synthesis-${CLAUDE_SESSION_ID}.md"
-cat > "$SYNTHESIS_FILE" <<'SYNTHESIS_EOF'
+# >| not >: fixed path may already exist on a same-session re-run; a plain >
+# is refused under `set -o noclobber`.
+cat >| "$SYNTHESIS_FILE" <<'SYNTHESIS_EOF'
 What I learned:
 
 **{First headline}** - {body with [name](url) inline citations}
@@ -45,7 +47,7 @@ HTML_PATH="${LAST30DAYS_MEMORY_DIR}/${SLUG}-brief.html"
 "${LAST30DAYS_PYTHON}" "${SKILL_ROOT}/scripts/last30days.py" "${TOPIC}" \
   --emit=html \
   --synthesis-file "$SYNTHESIS_FILE" \
-  > "$HTML_PATH"
+  >| "$HTML_PATH"   # >| not >: re-running the same topic overwrites an existing brief, refused under `set -o noclobber`
 
 # 3. Append ONE line to your already-emitted chat response, after the
 #    invitation block. Use a paperclip emoji as a visible signal that an
@@ -79,7 +81,7 @@ If the user runs `/last30days OpenClaw` normally, sees the synthesis in chat, an
 - Do NOT save HTML if the user didn't ask. The sparse mode (no synthesis) produces a thin file; not useful as a shareable.
 - Do NOT add content to the temp file beyond your synthesis prose. The badge / footer / colophon come from the engine.
 - Do NOT change the file path convention. `${LAST30DAYS_MEMORY_DIR}/${SLUG}-brief.html` is the canonical location.
-- Do NOT silently overwrite an existing file without telling the user. If `$HTML_PATH` already exists from a prior run, the engine will pick a date-suffixed name (`{slug}-brief-YYYY-MM-DD.html`) automatically; just print whichever path the redirect produced.
+- Do NOT hide the save path from the user. The `>|` redirect always writes to the fixed `$HTML_PATH`, overwriting any earlier brief for the same topic — that is intentional (the brief is a regenerated artifact for the latest run, not an archive). The engine writes HTML to stdout, so it has no say over the filename; the shell redirect owns it. Always surface the path via the `📎` line in step 3 so the user knows what was written.
 - Do NOT include the data quality warning text in the temp file or in your final chat line. Warnings are an engine-stderr concern, not an artifact concern.
 
 ## Edge cases

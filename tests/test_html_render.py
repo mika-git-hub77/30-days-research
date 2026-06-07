@@ -109,14 +109,16 @@ class HtmlRenderSnapshotTests(unittest.TestCase):
             "<title>last30days · AI agent frameworks</title>",
             '<div class="badge"><span class="accent">🌐</span> last30days v',
             '<div class="meta">2026-03-30 to 2026-04-29',
-            '<div class="engine-footer"><pre>---\n✅ All agents reported back!',
+            '<div class="engine-footer"><pre>---\n✅ ¡Todos los agentes informaron!',
             'Generated 2026-04-29 by /last30days v',
             '<span class="rerun">/last30days AI agent frameworks</span>',
         ]
         for marker in snapshot_markers:
             self.assertIn(marker, rendered)
         self.assertNotIn("EVIDENCE FOR SYNTHESIS", rendered)
+        self.assertNotIn("EVIDENCIA PARA SÍNTESIS", rendered)
         self.assertNotIn("END OF last30days CANONICAL OUTPUT", rendered)
+        self.assertNotIn("FIN DE LA SALIDA CANÓNICA DE last30days", rendered)
 
     def test_thin_cluster_fixture_snapshot(self):
         rendered = html_render.render_html(_report("obscure topic", []))

@@ -151,16 +151,13 @@ class CliV3Tests(unittest.TestCase):
         self.assertIsNone(args.github_user)
         self.assertIsNone(args.github_repo)
 
-    def test_build_parser_help_does_not_advertise_abbreviation_behavior(self):
-        """Document the contract: when --help is requested, argparse still
-        lists the full flag names. A help-style smoke test guards against
-        a refactor that re-enables prefix matching (which would re-introduce
-        the --github ambiguity on its own).
+    def test_build_parser_has_allow_abbrev_disabled(self):
+        """Direct guard: assert that build_parser() created its parser
+        with allow_abbrev=False. Catches a future refactor that
+        reconstructs the parser without preserving the prefix-match fix.
         """
         parser = cli.build_parser()
-        help_text = parser.format_help()
-        self.assertIn("--github-user", help_text)
-        self.assertIn("--github-repo", help_text)
+        self.assertFalse(parser.allow_abbrev)
 
     def test_ensure_supported_python_rejects_old_interpreter_with_actionable_error(self):
         stderr = io.StringIO()

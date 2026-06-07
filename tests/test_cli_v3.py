@@ -102,6 +102,63 @@ class CliV3Tests(unittest.TestCase):
         self.assertEqual(["biosecurity", "ai", "agents"], args.topic)
         self.assertEqual([], extra)
 
+    def test_build_parser_routes_setup_github_subflag_through_extra_argv(self):
+        """Regression for #456: ``setup --github`` must not raise an
+        ``ambiguous option`` argparse error. The setup dispatch in
+        ``main()`` reads --github from extra_argv, so parse_known_args
+        must let it through.
+        """
+        parser = cli.build_parser()
+        args, extra = parser.parse_known_args(["setup", "--github"])
+        self.assertEqual(["setup"], args.topic)
+        self.assertEqual(["--github"], extra)
+
+    def test_build_parser_routes_setup_openclaw_and_device_auth_through_extra_argv(self):
+        """The same setup dispatch in main() reads --openclaw and
+        --device-auth from extra_argv. Both must reach extra_argv cleanly.
+        """
+        parser = cli.build_parser()
+        _, extra_openclaw = parser.parse_known_args(["setup", "--openclaw"])
+        self.assertEqual(["--openclaw"], extra_openclaw)
+
+        _, extra_device = parser.parse_known_args(["setup", "--device-auth"])
+        self.assertEqual(["--device-auth"], extra_device)
+
+    def test_build_parser_preserves_github_user_and_github_repo_flags(self):
+        """--github-user and --github-repo are real flags and must continue
+        to bind to their attributes (regression for the prefix-match
+        change in #456).
+        """
+        parser = cli.build_parser()
+        args, extra = parser.parse_known_args(
+            ["kanye", "--github-user", "octocat", "--github-repo", "foo/bar"]
+        )
+        self.assertEqual("octocat", args.github_user)
+        self.assertEqual("foo/bar", args.github_repo)
+        self.assertEqual([], extra)
+
+    def test_build_parser_disallows_prefix_abbreviation(self):
+        """After #456, ``--git`` is not a valid abbreviation of any flag
+        and must surface as an unrecognized argument in extra_argv rather
+        than being silently bound to ``--github-user`` / ``--github-repo``.
+        This documents the deliberate behavior change so a future refactor
+        doesn't silently re-enable prefix matching and re-break --github.
+        """
+        parser = cli.build_parser()
+        args, extra = parser.parse_known_args(["kanye", "--git"])
+        self.assertEqual(["--git"], extra)
+        # And the real flags are still None - we did NOT silently bind.
+        self.assertIsNone(args.github_user)
+        self.assertIsNone(args.github_repo)
+
+    def test_build_parser_has_allow_abbrev_disabled(self):
+        """Direct guard: assert that build_parser() created its parser
+        with allow_abbrev=False. Catches a future refactor that
+        reconstructs the parser without preserving the prefix-match fix.
+        """
+        parser = cli.build_parser()
+        self.assertFalse(parser.allow_abbrev)
+
     def test_ensure_supported_python_rejects_old_interpreter_with_actionable_error(self):
         stderr = io.StringIO()
         with redirect_stderr(stderr):

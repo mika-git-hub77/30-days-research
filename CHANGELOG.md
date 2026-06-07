@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `setup --github` (and `setup --openclaw` / `setup --device-auth`) no longer fail with `ambiguous option: --github could match --github-user, --github-repo` because argparse prefix-matching is disabled on the main CLI parser. Existing `--github-user` / `--github-repo` flags are unchanged ([#456](https://github.com/mvanhorn/last30days-skill/issues/456))
+
 ## [3.3.2] - 2026-06-06
 
 ### Fixed

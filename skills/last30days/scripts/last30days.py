@@ -236,7 +236,14 @@ def persist_report(report: schema.Report) -> dict[str, int]:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="Research a topic across live social, market, and grounded web sources.")
+    # allow_abbrev=False disables argparse's prefix-matching. Without it,
+    # the setup sub-flag --github is ambiguous with --github-user and
+    # --github-repo, and parse_known_args hard-exits with "ambiguous
+    # option" before the setup dispatch in main() can see it (issue #456).
+    parser = argparse.ArgumentParser(
+        description="Research a topic across live social, market, and grounded web sources.",
+        allow_abbrev=False,
+    )
     parser.add_argument("topic", nargs="*", help="Research topic")
     parser.add_argument("--emit", default="compact", choices=["compact", "json", "context", "md", "html"])
     parser.add_argument("--search", help="Comma-separated source list")

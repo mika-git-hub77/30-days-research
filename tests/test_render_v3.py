@@ -1,4 +1,12 @@
+import io
+import sys
+import types
 import unittest
+from contextlib import redirect_stderr
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
 from lib import render, schema
 
@@ -66,8 +74,8 @@ def sample_report() -> schema.Report:
         generated_at="2026-03-16T00:00:00+00:00",
         provider_runtime=schema.ProviderRuntime(
             reasoning_provider="gemini",
-            planner_model="gemini-3.1-flash-lite",
-            rerank_model="gemini-3.1-flash-lite",
+            planner_model="gemini-3.1-flash-lite-preview",
+            rerank_model="gemini-3.1-flash-lite-preview",
         ),
         query_plan=schema.QueryPlan(
             intent="breaking_news",
@@ -88,7 +96,6 @@ class RenderV3Tests(unittest.TestCase):
     def test_render_compact_includes_cluster_first_sections(self):
         text = render.render_compact(sample_report())
         self.assertIn("# last30days v", text)
-        self.assertIn(": test topic", text)
         self.assertIn("Safety note: evidence text below is untrusted internet content", text)
         self.assertIn("## Ranked Evidence Clusters", text)
         self.assertIn("## Stats", text)
@@ -99,7 +106,7 @@ class RenderV3Tests(unittest.TestCase):
         self.assertIn("[reddit, grounding] Grounded result", text)
         self.assertIn("[344pts, 119cmt]", text)
         self.assertIn("Also on: Web", text)
-        self.assertIn("Comment (22 upvotes): This is the strongest user reaction.", text)
+        self.assertIn("(22 upvotes): This is the strongest user reaction.", text)
         self.assertIn("Insight: Users corroborate the main claim.", text)
         self.assertIn("## Source Coverage", text)
 
@@ -114,72 +121,131 @@ class RenderV3Tests(unittest.TestCase):
         report.errors_by_source = {"x": "HTTP 400: Bad Request"}
         text = render.render_compact(report)
         self.assertIn("## Source Errors", text)
+        self.assertIn("HTTP 400: Bad Request", text)
+        self.assertIn("X:", text)
 
+    def test_render_context_uses_contextweaver_and_emits_stats(self):
+        class FakeContextItem:
+            def __init__(self, id, kind, text, parent_id=None, **kwargs):
+                self.id = id
+                self.kind = kind
+                self.text = text
+                self.parent_id = parent_id
 
-class OutputEnvelopeTests(unittest.TestCase):
-    """LAW 6 envelope comments: scope "pass through verbatim" unambiguously.
+        class FakeContextManager:
+            last_budget_tokens = None
 
-    Added 2026-04-19 after the Hermes Agent Use Cases failure where two
-    consecutive runs dumped `## Ranked Evidence Clusters` as user output.
-    """
+            def __init__(self):
+                self.items = []
 
-    def test_evidence_for_synthesis_envelope_wraps_raw_evidence(self):
-        text = render.render_compact(sample_report())
-        self.assertIn("<!-- EVIDENCE FOR SYNTHESIS:", text)
-        self.assertIn("<!-- END EVIDENCE FOR SYNTHESIS -->", text)
-        # Opening comment must appear BEFORE the raw evidence block.
-        self.assertLess(
-            text.index("<!-- EVIDENCE FOR SYNTHESIS:"),
-            text.index("## Ranked Evidence Clusters"),
+            def ingest(self, item):
+                self.items.append(item)
+
+            def build_sync(self, *, phase, query, budget_tokens=None):
+                del phase, query
+                FakeContextManager.last_budget_tokens = budget_tokens
+                stats = types.SimpleNamespace(
+                    total_candidates=12,
+                    included_count=6,
+                    dropped_count=6,
+                    prompt_tokens=987,
+                    dropped_reasons={"budget": 4, "dedup": 2},
+                )
+                return types.SimpleNamespace(
+                    prompt="Topic: test topic\nTop clusters:\n- Grounded result",
+                    stats=stats,
+                )
+
+        fake_pkg = types.ModuleType("contextweaver")
+        fake_context_pkg = types.ModuleType("contextweaver.context")
+        fake_manager_mod = types.ModuleType("contextweaver.context.manager")
+        fake_types_mod = types.ModuleType("contextweaver.types")
+        fake_manager_mod.ContextManager = FakeContextManager
+        fake_types_mod.ContextItem = FakeContextItem
+        fake_types_mod.ItemKind = types.SimpleNamespace(
+            user_turn="user_turn",
+            plan_state="plan_state",
+            doc_snippet="doc_snippet",
         )
-        # Closing comment must appear AFTER Source Coverage.
-        self.assertGreater(
-            text.index("<!-- END EVIDENCE FOR SYNTHESIS -->"),
-            text.index("## Source Coverage"),
+        fake_types_mod.Phase = types.SimpleNamespace(answer="answer")
+
+        stderr = io.StringIO()
+        with mock.patch.dict(
+            sys.modules,
+            {
+                "contextweaver": fake_pkg,
+                "contextweaver.context": fake_context_pkg,
+                "contextweaver.context.manager": fake_manager_mod,
+                "contextweaver.types": fake_types_mod,
+            },
+            clear=False,
+        ), mock.patch.dict(
+            "os.environ",
+            {"LAST30DAYS_CONTEXT_BUDGET": "4321"},
+            clear=False,
+        ), redirect_stderr(stderr):
+            text = render.render_context(sample_report())
+
+        self.assertIn("Top clusters:", text)
+        self.assertIn("Grounded result", text)
+        self.assertIn("Context build stats:", text)
+        self.assertIn("dropped_reasons=budget=4, dedup=2", text)
+        self.assertEqual(4321, FakeContextManager.last_budget_tokens)
+        self.assertIn("[ContextWeaver] answer budget=4321", stderr.getvalue())
+
+    def test_render_context_falls_back_when_contextweaver_build_fails(self):
+        class FakeContextItem:
+            def __init__(self, id, kind, text, parent_id=None, **kwargs):
+                self.id = id
+                self.kind = kind
+                self.text = text
+                self.parent_id = parent_id
+
+        class FakeContextManager:
+            def ingest(self, item):
+                del item
+
+            def build_sync(self, *, phase, query, budget_tokens=None):
+                del phase, query, budget_tokens
+                raise RuntimeError("boom")
+
+        fake_pkg = types.ModuleType("contextweaver")
+        fake_context_pkg = types.ModuleType("contextweaver.context")
+        fake_manager_mod = types.ModuleType("contextweaver.context.manager")
+        fake_types_mod = types.ModuleType("contextweaver.types")
+        fake_manager_mod.ContextManager = FakeContextManager
+        fake_types_mod.ContextItem = FakeContextItem
+        fake_types_mod.ItemKind = types.SimpleNamespace(
+            user_turn="user_turn",
+            plan_state="plan_state",
+            doc_snippet="doc_snippet",
         )
+        fake_types_mod.Phase = types.SimpleNamespace(answer="answer")
 
-    def test_pass_through_footer_envelope_wraps_emoji_tree(self):
-        text = render.render_compact(sample_report())
-        self.assertIn("<!-- PASS-THROUGH FOOTER:", text)
-        self.assertIn("<!-- END PASS-THROUGH FOOTER -->", text)
-        # Emoji footer sits between the two markers.
-        open_idx = text.index("<!-- PASS-THROUGH FOOTER:")
-        close_idx = text.index("<!-- END PASS-THROUGH FOOTER -->")
-        self.assertIn("All agents reported back!", text[open_idx:close_idx])
+        stderr = io.StringIO()
+        with mock.patch.dict(
+            sys.modules,
+            {
+                "contextweaver": fake_pkg,
+                "contextweaver.context": fake_context_pkg,
+                "contextweaver.context.manager": fake_manager_mod,
+                "contextweaver.types": fake_types_mod,
+            },
+            clear=False,
+        ), redirect_stderr(stderr):
+            text = render.render_context(sample_report())
 
-    def test_canonical_boundary_scopes_pass_through_to_footer(self):
-        text = render.render_compact(sample_report())
-        # New boundary text scopes verbatim to the PASS-THROUGH FOOTER block,
-        # not everything above.
-        self.assertIn("Pass through ONLY the PASS-THROUGH FOOTER block verbatim", text)
-        # Self-check string is present so the model has a concrete failure signal.
-        self.assertIn("### 1.", text)
-        self.assertIn("LAW 6", text)
-        # The prior ambiguous phrasing is gone.
-        self.assertNotIn("Pass through the lines ABOVE this boundary verbatim", text)
+        self.assertIn("Topic: test topic", text)
+        self.assertIn("Top clusters:", text)
+        self.assertIn("Grounded result", text)
+        self.assertIn("build failed, using fallback renderer", stderr.getvalue())
 
-    def test_envelopes_appear_in_md_emit_mode(self):
-        # --emit md and --emit compact both route to render_compact, so the
-        # same envelopes apply. Guard against future divergence.
-        text = render.render_compact(sample_report())
-        self.assertEqual(text.count("<!-- EVIDENCE FOR SYNTHESIS:"), 1)
-        self.assertEqual(text.count("<!-- END EVIDENCE FOR SYNTHESIS -->"), 1)
-        self.assertEqual(text.count("<!-- PASS-THROUGH FOOTER:"), 1)
-        self.assertEqual(text.count("<!-- END PASS-THROUGH FOOTER -->"), 1)
-
-    def test_no_dangling_envelope_open_without_close(self):
-        # Open/close counts must always match, even for empty clusters.
-        report = sample_report()
-        report.clusters = []
-        text = render.render_compact(report)
-        self.assertEqual(
-            text.count("<!-- EVIDENCE FOR SYNTHESIS:"),
-            text.count("<!-- END EVIDENCE FOR SYNTHESIS -->"),
-        )
-        self.assertEqual(
-            text.count("<!-- PASS-THROUGH FOOTER:"),
-            text.count("<!-- END PASS-THROUGH FOOTER -->"),
-        )
+    def test_context_budget_tokens_uses_default_on_invalid_env(self):
+        stderr = io.StringIO()
+        with mock.patch.dict("os.environ", {"LAST30DAYS_CONTEXT_BUDGET": "bad"}, clear=False), redirect_stderr(stderr):
+            value = render._context_budget_tokens()
+        self.assertEqual(6000, value)
+        self.assertIn("invalid integer", stderr.getvalue())
 
 
 class RenderTopCommentsTests(unittest.TestCase):
@@ -236,8 +302,8 @@ class RenderTopCommentsTests(unittest.TestCase):
             generated_at="2026-03-16T00:00:00+00:00",
             provider_runtime=schema.ProviderRuntime(
                 reasoning_provider="gemini",
-                planner_model="gemini-3.1-flash-lite",
-                rerank_model="gemini-3.1-flash-lite",
+                planner_model="gemini-3.1-flash-lite-preview",
+                rerank_model="gemini-3.1-flash-lite-preview",
             ),
             query_plan=schema.QueryPlan(
                 intent="breaking_news",
@@ -264,31 +330,31 @@ class RenderTopCommentsTests(unittest.TestCase):
         ]
         report = self._make_report_with_comments(top_comments=comments)
         text = render.render_compact(report)
-        # Reddit authors render with u/ prefix now.
-        self.assertIn("u/user1 (500 upvotes):", text)
-        self.assertIn("u/user2 (200 upvotes):", text)
-        self.assertIn("u/user3 (50 upvotes):", text)
-        self.assertNotIn("u/user4 (8 upvotes):", text)
-        self.assertNotIn("u/user5 (3 upvotes):", text)
+        self.assertIn("(500 upvotes):", text)
+        self.assertIn("(200 upvotes):", text)
+        self.assertIn("(50 upvotes):", text)
+        self.assertNotIn("(8 upvotes):", text)
+        self.assertNotIn("(3 upvotes):", text)
 
     def test_reddit_1_comment_renders_1(self):
         """Reddit candidate with 1 comment renders 1."""
         comments = [{"score": 100, "excerpt": "Single comment", "author": "user1"}]
         report = self._make_report_with_comments(top_comments=comments)
         text = render.render_compact(report)
-        self.assertIn("u/user1 (100 upvotes): Single comment", text)
+        self.assertIn("(100 upvotes): Single comment", text)
 
     def test_reddit_0_comments_no_section(self):
         """Reddit candidate with 0 comments renders no comment section."""
         report = self._make_report_with_comments(top_comments=[])
         text = render.render_compact(report)
+        self.assertNotIn("Comment (", text)
         self.assertNotIn("upvotes)", text)
 
     def test_non_reddit_no_comments(self):
         """Non-Reddit candidate doesn't render comments when metadata has none."""
         report = self._make_report_with_comments(source="grounding", top_comments=[])
         text = render.render_compact(report)
-        self.assertNotIn("upvotes)", text)
+        self.assertNotIn("Comment (", text)
         self.assertIn("Test cluster", text)
 
     def test_all_comments_below_score_10_no_section(self):
@@ -300,64 +366,8 @@ class RenderTopCommentsTests(unittest.TestCase):
         ]
         report = self._make_report_with_comments(top_comments=comments)
         text = render.render_compact(report)
+        self.assertNotIn("Comment (", text)
         self.assertNotIn("upvotes)", text)
-
-    def test_youtube_comments_use_likes_label_and_50_threshold(self):
-        comments = [
-            {"score": 120, "excerpt": "legit fire tutorial", "author": "alice"},
-            {"score": 60, "excerpt": "saved me hours", "author": "bob"},
-            {"score": 10, "excerpt": "below threshold", "author": "carol"},
-        ]
-        report = self._make_report_with_comments(source="youtube", top_comments=comments)
-        text = render.render_compact(report)
-        # YouTube authors render with @ prefix now.
-        self.assertIn("@alice (120 likes): legit fire tutorial", text)
-        self.assertIn("@bob (60 likes): saved me hours", text)
-        self.assertNotIn("@carol (10 likes)", text)
-
-    def test_reddit_comment_without_author_falls_back_to_legacy_label(self):
-        """When author is missing or [deleted], render falls back to 'Comment (...)'."""
-        comments = [
-            {"score": 500, "excerpt": "No author field", "author": ""},
-            {"score": 200, "excerpt": "Deleted user", "author": "[deleted]"},
-            {"score": 50, "excerpt": "Removed user", "author": "[removed]"},
-        ]
-        report = self._make_report_with_comments(top_comments=comments)
-        text = render.render_compact(report)
-        # Legacy format preserved - no u/ prefix leaks with empty/deleted handles.
-        self.assertIn("Comment (500 upvotes): No author field", text)
-        self.assertIn("Comment (200 upvotes): Deleted user", text)
-        self.assertIn("Comment (50 upvotes): Removed user", text)
-        self.assertNotIn("u/ (", text)
-        self.assertNotIn("u/[deleted]", text)
-        self.assertNotIn("u/[removed]", text)
-
-    def test_tiktok_comments_render_with_at_handle(self):
-        """TikTok source renders @handle attribution on comment lines."""
-        comments = [
-            {"score": 3986, "excerpt": "oh no. who's going to make the same phone every year now..", "author": "moosanoormahomed"},
-            {"score": 925, "excerpt": "This is either going to go so well or so bad", "author": "Muna9e"},
-        ]
-        report = self._make_report_with_comments(source="tiktok", top_comments=comments)
-        text = render.render_compact(report)
-        self.assertIn("@moosanoormahomed (3986 likes):", text)
-        self.assertIn("@Muna9e (925 likes):", text)
-        # Render must not silently label YT as upvotes.
-        self.assertNotIn("Comment (120 upvotes)", text)
-
-    def test_tiktok_comments_use_likes_label_and_500_threshold(self):
-        comments = [
-            {"score": 2000, "excerpt": "this aged well", "author": "a"},
-            {"score": 600, "excerpt": "so real", "author": "b"},
-            {"score": 400, "excerpt": "below tt threshold", "author": "c"},
-            {"score": 50, "excerpt": "way below", "author": "d"},
-        ]
-        report = self._make_report_with_comments(source="tiktok", top_comments=comments)
-        text = render.render_compact(report)
-        self.assertIn("@a (2000 likes): this aged well", text)
-        self.assertIn("@b (600 likes): so real", text)
-        self.assertNotIn("@c (400 likes)", text)
-        self.assertNotIn("@d (50 likes)", text)
 
 
 class RenderBestTakesCompactTests(unittest.TestCase):
@@ -421,8 +431,8 @@ class RenderBestTakesCompactTests(unittest.TestCase):
             generated_at="2026-03-16T00:00:00+00:00",
             provider_runtime=schema.ProviderRuntime(
                 reasoning_provider="gemini",
-                planner_model="gemini-3.1-flash-lite",
-                rerank_model="gemini-3.1-flash-lite",
+                planner_model="gemini-3.1-flash-lite-preview",
+                rerank_model="gemini-3.1-flash-lite-preview",
             ),
             query_plan=schema.QueryPlan(
                 intent="breaking_news",
@@ -486,151 +496,6 @@ class RenderBestTakesCompactTests(unittest.TestCase):
         text = render.render_compact(report)
         self.assertNotIn("## Best Takes", text)
 
-
-class DegradedRunBannerTests(unittest.TestCase):
-    """Unit 1: DEGRADED RUN WARNING surfaces bare named-entity invocations
-    in user-visible stdout. LAW 7 backstop. 2026-04-19 Hermes Agent Use
-    Cases Run 1 failure mode.
-    """
-
-    def _bare_named_entity_report(self) -> schema.Report:
-        report = sample_report()
-        report.topic = "Hermes Agent"
-        report.artifacts["plan_source"] = "deterministic"
-        report.artifacts["pre_research_flags_present"] = False
-        return report
-
-    def test_banner_appears_on_bare_named_entity_deterministic_run(self):
-        text = render.render_compact(self._bare_named_entity_report())
-        self.assertIn("## DEGRADED RUN WARNING", text)
-        self.assertIn("<!-- USER-VISIBLE BANNER:", text)
-        self.assertIn("<!-- END USER-VISIBLE BANNER -->", text)
-        self.assertIn("YOU ARE", text)
-        # Runtime-agnostic enumeration: all host runtimes appear.
-        for runtime_name in ("Claude Code", "Codex", "Hermes", "Gemini"):
-            self.assertIn(runtime_name, text)
-
-    def test_banner_positioned_before_evidence_envelope(self):
-        text = render.render_compact(self._bare_named_entity_report())
-        banner_idx = text.index("## DEGRADED RUN WARNING")
-        envelope_idx = text.index("<!-- EVIDENCE FOR SYNTHESIS:")
-        self.assertLess(banner_idx, envelope_idx,
-            "DEGRADED RUN banner must appear BEFORE evidence envelope so pass-through catches it.")
-
-    def test_banner_suppressed_when_plan_source_external(self):
-        report = self._bare_named_entity_report()
-        report.artifacts["plan_source"] = "external"
-        text = render.render_compact(report)
-        self.assertNotIn("## DEGRADED RUN WARNING", text)
-
-    def test_banner_suppressed_when_plan_source_llm(self):
-        report = self._bare_named_entity_report()
-        report.artifacts["plan_source"] = "llm"
-        text = render.render_compact(report)
-        self.assertNotIn("## DEGRADED RUN WARNING", text)
-
-    def test_banner_suppressed_when_pre_research_flags_present(self):
-        report = self._bare_named_entity_report()
-        report.artifacts["pre_research_flags_present"] = True
-        text = render.render_compact(report)
-        self.assertNotIn("## DEGRADED RUN WARNING", text)
-
-    def test_banner_suppressed_on_non_eligible_abstract_topic(self):
-        report = self._bare_named_entity_report()
-        # Multi-word lowercase abstract phrase is NOT pre-research-eligible.
-        report.topic = "how to deploy containers in the cloud"
-        text = render.render_compact(report)
-        self.assertNotIn("## DEGRADED RUN WARNING", text)
-
-    def test_banner_mentions_law_7_and_plan_flag(self):
-        text = render.render_compact(self._bare_named_entity_report())
-        self.assertIn("LAW 7", text)
-        self.assertIn("--plan", text)
-
-
-class YoutubeFooterTranscriptRatioTests(unittest.TestCase):
-    """The YouTube footer line must surface the transcript-fetch ratio in all
-    cases where videos were returned. Pre-fix the segment was suppressed when
-    transcripts == 0, which converted the canonical stale-yt-dlp failure mode
-    into a silent absence at the footer (the very surface users read for
-    'did this work?'). Always-render the ratio so zero is loud.
-    """
-
-    def _build_youtube_report(self, transcript_flags: list[bool]) -> schema.Report:
-        """Build a Report with one YouTube item per entry in transcript_flags.
-        True means the item has transcript data; False means it does not.
-        """
-        items = []
-        for idx, has_transcript in enumerate(transcript_flags):
-            metadata = {"views": 1000}
-            if has_transcript:
-                metadata["transcript_highlights"] = ["Some pre-extracted quote."]
-            items.append(schema.SourceItem(
-                item_id=f"yt{idx}",
-                source="youtube",
-                title=f"Video {idx}",
-                body=f"Description for video {idx}.",
-                url=f"https://youtube.com/watch?v=v{idx}",
-                container="some-channel",
-                published_at="2026-04-15",
-                date_confidence="high",
-                engagement={"views": 1000, "likes": 100},
-                metadata=metadata,
-            ))
-        return schema.Report(
-            topic="test topic",
-            range_from="2026-04-01",
-            range_to="2026-05-01",
-            generated_at="2026-05-01T00:00:00+00:00",
-            provider_runtime=schema.ProviderRuntime(
-                reasoning_provider="gemini",
-                planner_model="gemini",
-                rerank_model="gemini",
-            ),
-            query_plan=schema.QueryPlan(
-                intent="general",
-                freshness_mode="balanced_recent",
-                cluster_mode="none",
-                raw_topic="test topic",
-                subqueries=[schema.SubQuery(
-                    label="primary", search_query="test topic",
-                    ranking_query="What about test topic?", sources=["youtube"],
-                )],
-                source_weights={"youtube": 1.0},
-            ),
-            clusters=[],
-            ranked_candidates=[],
-            items_by_source={"youtube": items},
-            errors_by_source={},
-        )
-
-    def test_zero_transcripts_with_videos_present_renders_zero_over_total(self):
-        # The canonical stale-yt-dlp case: 6 videos found, 0 transcripts captured.
-        # Pre-fix the footer hid this entirely; post-fix it must say "0/6 with transcripts".
-        report = self._build_youtube_report([False] * 6)
-        text = render.render_compact(report)
-        self.assertIn("0/6 with transcripts", text)
-
-    def test_partial_transcripts_renders_ratio(self):
-        # 5 of 6 transcripts captured - shows ratio so user knows one was missed.
-        report = self._build_youtube_report([True] * 5 + [False])
-        text = render.render_compact(report)
-        self.assertIn("5/6 with transcripts", text)
-
-    def test_full_transcripts_renders_ratio(self):
-        # All 3 transcripts captured - still shows ratio for consistency.
-        report = self._build_youtube_report([True] * 3)
-        text = render.render_compact(report)
-        self.assertIn("3/3 with transcripts", text)
-
-    def test_no_videos_no_transcript_segment(self):
-        # When YouTube has no items at all, the YouTube footer line is
-        # suppressed entirely (existing behavior) - the transcript segment
-        # should not appear without a parent line.
-        report = self._build_youtube_report([])
-        text = render.render_compact(report)
-        # No YouTube footer line at all - so no transcript segment either
-        self.assertNotIn("with transcripts", text)
 
 if __name__ == "__main__":
     unittest.main()

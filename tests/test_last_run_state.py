@@ -107,5 +107,6 @@ class LastRunStateTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn("Ready —", result.stdout)
 
+
 if __name__ == "__main__":
     unittest.main()
